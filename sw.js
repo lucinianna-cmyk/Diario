@@ -1,5 +1,5 @@
 // Service worker: tiene in cache solo i file dell'app, mai i tuoi dati.
-const CACHE = 'diario-v1';
+const CACHE = 'diario-v2';
 const SHELL = ['./', './index.html', './style.css', './app.js', './config.js', './manifest.webmanifest', './icon-192.png', './icon-512.png'];
 self.addEventListener('install', (e) => { e.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL))); self.skipWaiting(); });
 self.addEventListener('activate', (e) => {

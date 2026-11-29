@@ -27,6 +27,8 @@ const ESITI = ['Chiuso', 'Non chiuso'];
 const UMORE_P = ['Bene', 'Così così', 'Distrutta'];
 const UMORE_A = ['Combattiva', 'Concentrata', 'Tranquilla', 'Divertita', 'Libera', 'Esitante', 'Paurosa', 'Demotivata'];
 const CATEGORIE = ['Pensieri', 'Da fare', 'Falesie', 'Sogni', 'Obiettivi'];
+// categorie delle note: quelle base + quelle create da te (salvate nel foglio Elenchi) + quelle già usate
+const cats = () => { const out = []; [...((D && D.cats) || []), ...CATEGORIE, ...((D && D.no) || []).map((n) => n.cat)].forEach((c) => { c = str(c); if (c && !out.some((x) => same(x, c))) out.push(c); }); return out; };
 const ICON = {
   back: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 18l-6-6 6-6"/></svg>',
   close: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6L6 18M6 6l12 12"/></svg>',
@@ -51,7 +53,7 @@ const todayISO = () => { const d = new Date(); return d.getFullYear() + '-' + St
 const nowHM = () => { const d = new Date(); return String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0'); };
 const isoToSerial = (iso) => { const [y, m, d] = iso.split('-').map(Number); return (Date.UTC(y, m - 1, d) - EPOCH) / 86400000; };
 const serialToISO = (s) => { if (s == null || s === '') return ''; const d = new Date(EPOCH + Math.round(s * 86400000)); return d.toISOString().slice(0, 10); };
-const hmToSerial = (hm) => { const [h, m] = hm.split(':').map(Number); return (h * 60 + m) / 1440; };
+const hmToSerial = (hm) => { if (!/^\d{1,2}:\d{2}/.test(str(hm))) return null; const [h, m] = hm.split(':').map(Number); return (h * 60 + m) / 1440; };
 const fmtDate = (s, withDay) => { if (s == null || s === '') return ''; const d = new Date(EPOCH + Math.round(s * 86400000)); return (withDay ? GIORNI[d.getUTCDay()] + ' ' : '') + d.getUTCDate() + ' ' + MESI[d.getUTCMonth()] + (d.getUTCFullYear() !== new Date().getFullYear() ? ' ' + d.getUTCFullYear() : ''); };
 const yearOf = (s) => new Date(EPOCH + Math.round(s * 86400000)).getUTCFullYear();
 const monthOf = (s) => new Date(EPOCH + Math.round(s * 86400000)).getUTCMonth() + 1;
@@ -83,7 +85,7 @@ let D = null;
 const toSerial = (v) => typeof v === 'number' ? v : (/^\d{4}-\d{2}-\d{2}$/.test(str(v)) ? isoToSerial(str(v)) : null);
 const toTime = (v) => typeof v === 'number' ? v : (/^\d{1,2}:\d{2}$/.test(str(v)) ? hmToSerial(str(v)) : null);
 async function loadAll() {
-  const v = (await call('load')).sheets;
+  const res = await call('load'); const v = res.sheets;
   const rows = (arr, fn) => (arr || []).map(fn).filter((o) => o && o.id);
   D = {
     ex: rows(v.Esercizi, (r) => ({ id: str(r[0]), focus: str(r[1]), nome: str(r[2]), img: str(r[3]), serie: num(r[4]), reps: num(r[5]), tempo: num(r[6]), rec: num(r[7]), desc: str(r[8]) })),
@@ -94,6 +96,7 @@ async function loadAll() {
     vi: rows(v.Vie, (r) => ({ id: str(r[0]), falesiaId: str(r[1]), falesia: str(r[2]), area: str(r[3]), nome: str(r[4]), grado: str(r[5]) })),
     no: rows(v.Note, (r) => ({ id: str(r[0]), data: toSerial(r[1]), ora: toTime(r[2]), cat: str(r[3]), arg: str(r[4]), tag: str(r[5]), testo: str(r[6]), stato: str(r[7]), orig: str(r[8]) }))
   };
+  D.cats = (res.categorie || []).map(str).filter(Boolean);
   sortAll();
   LS.set('lastSync', Date.now());
 }
@@ -153,10 +156,15 @@ async function deleteRecord(sheetName, listKey, id) {
   D[listKey] = D[listKey].filter((x) => x.id !== id);
 }
 async function saveNota(f) {
-  if (!str(f.testo)) throw new Error('Scrivi il testo della nota');
+  if (!str(f.testo) && !str(f.arg)) throw new Error('Scrivi almeno il titolo o il testo della nota');
   const id = uid(), stato = f.cat === 'Da fare' ? 'Da fare' : '';
   const data = f.data || todayISO(), ora = f.ora || nowHM();
-  await batch([{ op: 'append', sheet: 'Note', row: [id, data, ora, T(f.cat), T(f.arg), T(f.tag), T(f.testo), stato, T(f.orig || 'App')] }]);
+  const ops = [];
+  const isNew = !cats().some((c) => same(c, f.cat));
+  if (isNew) ops.push({ op: 'addCategory', name: f.cat });
+  ops.push({ op: 'append', sheet: 'Note', row: [id, data, ora, T(f.cat), T(f.arg), T(f.tag), T(f.testo), stato, T(f.orig || 'App')] });
+  await batch(ops);
+  if (isNew) D.cats.push(f.cat);
   replaceIn(D.no, { id, data: isoToSerial(data), ora: hmToSerial(ora), cat: f.cat, arg: f.arg, tag: f.tag, testo: f.testo, stato, orig: f.orig || 'App' });
 }
 function confirmSheet(msg, okLabel) {
@@ -287,38 +295,128 @@ routes.palestra = () => {
   document.getElementById('q').oninput = (e) => { s.q = e.target.value; draw(); };
 };
 
+// ---------- foto e video delle schede ----------
+// Nel foglio (colonna Immagine) ogni riga è un elemento: "drive:ID:tipo" per i file nella cartella del tuo Drive, oppure un link.
+const parseMedia = (v) => str(v).split(/\n+/).map((x) => x.trim()).filter((x) => /^drive:/.test(x) || /^https?:\/\//.test(x)).map((x) => {
+  if (/^drive:/.test(x)) { const [, id, mime] = x.split(':'); return { kind: /^video/.test(mime || '') ? 'video' : 'image', drive: id, mime: mime || '', raw: x }; }
+  const yt = /(?:youtube\.com\/(?:watch\?v=|shorts\/)|youtu\.be\/)([\w-]{6,})/.exec(x);
+  if (yt) return { kind: 'youtube', url: x, yt: yt[1], raw: x };
+  if (/\.(jpe?g|png|gif|webp)(\?|$)/i.test(x)) return { kind: 'image', url: x, raw: x };
+  return { kind: 'link', url: x, raw: x };
+});
+const mediaCache = {};
+async function mediaSrc(m) {
+  if (m.url && m.kind === 'image') return m.url;
+  if (m.yt) return 'https://img.youtube.com/vi/' + m.yt + '/hqdefault.jpg';
+  if (!m.drive) return '';
+  if (mediaCache[m.drive]) return mediaCache[m.drive];
+  const res = (await batch([{ op: 'media', id: m.drive, thumb: m.kind === 'video' }])).results[0];
+  if (!res || !res.ok) return '';
+  return (mediaCache[m.drive] = 'data:' + res.mime + ';base64,' + res.data);
+}
+const mediaHref = (m) => m.drive ? 'https://drive.google.com/file/d/' + m.drive + '/view' : m.url;
+const mediaLabel = (m) => ({ video: 'Video', image: 'Foto', youtube: 'YouTube', link: 'Link' }[m.kind]);
+const PLAY = '<svg viewBox="0 0 24 24" aria-hidden="true" style="width:26px;height:26px;fill:#010101;stroke:none"><path d="M8 5v14l11-7z"/></svg>';
+
 routes.esercizio = (r) => {
   const e = exById(r.arg); if (!e) return go('#/palestra');
   const hist = D.es.filter((x) => x.exId === e.id).slice(-6).reverse();
+  const media = parseMedia(e.img);
+  let cur = 0;
   $view.innerHTML = `
-  ${backBar('#/palestra', '', `<a class="link" href="#/analisi-palestra?ex=${encodeURIComponent(e.id)}" style="padding-right:10px">${ICON.chart}Andamento</a>`)}
-  ${/^https?:/.test(e.img) ? `<img src="${esc(e.img)}" alt="" style="width:100%;max-height:240px;object-fit:cover;border-radius:8px">` : ''}
+  ${backBar('#/palestra', '', `<a class="link" href="#/scheda?edit=${encodeURIComponent(e.id)}" style="padding-right:10px"><svg viewBox="0 0 24 24" aria-hidden="true" style="width:18px;height:18px"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"/></svg>Modifica</a>`)}
+  ${media.length ? `<div class="gallery"><a class="stage" id="stage" target="_blank" rel="noopener"></a>${media.length > 1 ? `<div class="thumbs" id="thumbs">${media.map((m, i) => `<button type="button" data-i="${i}" aria-label="${mediaLabel(m)} ${i + 1}" aria-pressed="${i === 0}">${m.kind === 'video' || m.kind === 'youtube' ? PLAY : ''}<span>${mediaLabel(m)}</span></button>`).join('')}</div>` : ''}</div>` : ''}
   <div style="display:flex;flex-direction:column;gap:8px">${e.focus ? `<span class="badge dark" style="align-self:flex-start">${esc(e.focus)}</span>` : ''}<h1 style="font-size:30px">${esc(e.nome)}</h1></div>
   <div class="card params"><div><span>Serie</span><b>${e.serie ?? '—'}</b></div><div><span>Reps</span><b>${e.reps ?? '—'}</b></div><div><span>Recupero</span><b>${fmtSec(e.rec)}</b></div><div><span>Tempo</span><b>${fmtSec(e.tempo)}</b></div></div>
-  ${e.desc ? `<p class="desc">${esc(e.desc)}</p>` : '<p class="muted">Nessuna descrizione.</p>'}
-  <div class="head" style="align-items:baseline"><h2>Ultime esecuzioni</h2><span class="over">Tocca per modificare</span></div>
+  ${e.desc ? `<p class="desc">${esc(e.desc)}</p>` : '<p class="muted">Nessuna descrizione. Aggiungila con Modifica.</p>'}
+  <div class="head" style="align-items:baseline"><h2>Ultime esecuzioni</h2><a class="link" href="#/analisi-palestra?ex=${encodeURIComponent(e.id)}" style="font-size:13px;min-height:32px">${ICON.chart}Andamento</a></div>
   <div class="card list">${hist.map((h) => `<div><a class="rowlink" href="#/esecuzione?edit=${encodeURIComponent(h.id)}&back=${encodeURIComponent('#/esercizio/' + e.id)}" aria-label="Modifica esecuzione del ${fmtDate(h.data)}"><span style="width:62px;font-size:13px;color:var(--soft)">${fmtDate(h.data)}</span><span class="grow"><span class="ttl">${h.carico ? h.carico + ' kg · ' : ''}${h.serie ?? '—'}×${h.reps ?? (h.tempo ? fmtSec(h.tempo) : '—')}</span>${h.note ? `<span class="sub">${esc(h.note)}</span>` : ''}</span></a><a class="link" href="#/esecuzione?copy=${encodeURIComponent(h.id)}" style="font-size:13px">${ICON.copy}Copia</a></div>`).join('') || '<div class="empty">Ancora nessuna esecuzione.</div>'}</div>
   <div class="actions"><a class="btn" href="#/scheda?dup=${encodeURIComponent(e.id)}">Duplica scheda</a><a class="btn primary" href="#/esecuzione?ex=${encodeURIComponent(e.id)}">Registra esecuzione</a></div>`;
+  const show = async (i) => {
+    cur = i; const m = media[i], stage = document.getElementById('stage'); if (!stage) return;
+    stage.href = mediaHref(m);
+    const isPlay = m.kind === 'video' || m.kind === 'youtube';
+    stage.innerHTML = `<span class="muted" style="color:#fff">Carico ${mediaLabel(m).toLowerCase()}…</span>`;
+    let src = ''; try { src = await mediaSrc(m); } catch (err) {}
+    if (cur !== i) return;
+    stage.innerHTML = (src ? `<img src="${esc(src)}" alt="${mediaLabel(m)} dell'esercizio">` : `<span style="color:#fff;font-weight:700">${mediaLabel(m)}: tocca per aprire</span>`) + (isPlay ? `<span class="play">${PLAY}</span>` : '') + `<span class="count">${i + 1} / ${media.length}</span>`;
+    if (m.kind === 'image' && src) stage.removeAttribute('target');
+    document.querySelectorAll('#thumbs [data-i]').forEach((b) => b.setAttribute('aria-pressed', +b.dataset.i === i));
+  };
+  if (media.length) {
+    show(0);
+    const th = document.getElementById('thumbs'); if (th) th.onclick = (ev) => { const b = ev.target.closest('[data-i]'); if (b) show(+b.dataset.i); };
+    document.getElementById('stage').onclick = (ev) => { const m = media[cur]; if (m.kind === 'image' && mediaCache[m.drive || ''] ) { ev.preventDefault(); sheet(`<div class="top"><h2>${esc(e.nome)}</h2><button class="icon-btn" data-close aria-label="Chiudi">${ICON.close}</button></div><img src="${esc(mediaCache[m.drive])}" alt="" style="width:100%;border-radius:6px">`); } };
+  }
 };
 
 routes.scheda = (r) => {
-  const src = r.params.dup ? exById(r.params.dup) : null;
-  const f = src ? { ...src, nome: src.nome + ' (copia)' } : { focus: 'Lower Body', nome: '', serie: 4, reps: 10, tempo: null, rec: 60, desc: '', img: '' };
+  const editing = r.params.edit ? exById(r.params.edit) : null;
+  const src = editing || (r.params.dup ? exById(r.params.dup) : null);
+  const f = src ? { ...src, nome: editing ? src.nome : src.nome + ' (copia)' } : { focus: 'Lower Body', nome: '', serie: 4, reps: 10, tempo: null, rec: 60, desc: '', img: '' };
+  let media = parseMedia(f.img);
+  const original = editing ? parseMedia(editing.img).filter((m) => m.drive).map((m) => m.drive) : [];
+  const uploaded = [];
   const focusOpts = Array.from(new Set(['Lower Body', 'Upper Body', 'Abs', 'Hands', 'Flow', ...D.ex.map((e) => e.focus).filter(Boolean)]));
+  const back = editing ? '#/esercizio/' + encodeURIComponent(editing.id) : src ? '#/esercizio/' + encodeURIComponent(src.id) : '#/palestra';
   $view.innerHTML = `
-  ${backBar(src ? '#/esercizio/' + encodeURIComponent(src.id) : '#/palestra', src ? 'Duplica scheda' : 'Nuova scheda')}
+  ${backBar(back, editing ? 'Modifica scheda' : src ? 'Duplica scheda' : 'Nuova scheda')}
   ${select('focus', 'Focus', focusOpts, f.focus)}
   <label class="field"><span class="lbl">Nome</span><input class="input" id="nome" value="${esc(f.nome)}"></label>
   <div class="grid g2">${stepper('serie', 'Serie', f.serie)}${stepper('reps', 'Reps', f.reps)}${stepper('rec', 'Recupero (s)', f.rec, fmtSec(f.rec))}${stepper('tempo', 'Tempo serie (s)', f.tempo, fmtSec(f.tempo))}</div>
   <label class="field"><span class="lbl">Descrizione tecnica</span><textarea class="input" id="desc" rows="5">${esc(f.desc)}</textarea></label>
-  <label class="field"><span class="lbl">Link a foto o video (facoltativo)</span><input class="input" id="img" type="url" value="${esc(/^https?:/.test(f.img) ? f.img : '')}" placeholder="https://…"></label>
-  <div class="actions"><button class="btn primary" id="save">Salva scheda</button></div>`;
+  <div class="field"><span class="lbl">Foto e video</span>
+    <div class="mediagrid" id="mgrid"></div>
+    <div class="grid g2"><label class="btn" style="flex:none;cursor:pointer">+ Dal telefono<input type="file" id="file" accept="image/*,video/*" hidden></label><button type="button" class="btn" id="addLink" style="flex:none">+ Link video</button></div>
+    <span class="muted">Foto e video dal telefono vengono salvati nella cartella “Diario · media” del tuo Google Drive. Massimo 25 MB per file: per video più lunghi carica il video su YouTube o Drive e incolla il link.</span>
+  </div>
+  <div class="actions"><button class="btn primary" id="save">${editing ? 'Salva modifiche' : 'Salva scheda'}</button></div>`;
   bindSteppers(f, { serie: 1, reps: 1, rec: 15, tempo: 5 }, { rec: fmtSec, tempo: fmtSec });
-  document.getElementById('save').onclick = async (ev) => {
-    ev.target.disabled = true;
+  const drawMedia = () => {
+    const g = document.getElementById('mgrid');
+    g.innerHTML = media.map((m, i) => `<div class="mtile ${m.kind}" data-k="${i}"><span>${(m.kind === 'video' || m.kind === 'youtube') ? '▶ ' : ''}${mediaLabel(m)}</span><button type="button" data-rm="${i}" aria-label="Rimuovi ${mediaLabel(m)}">✕</button></div>`).join('') || '<span class="muted">Nessun elemento.</span>';
+    media.forEach((m, i) => { if (m.kind === 'image' || m.kind === 'youtube' || m.kind === 'video') mediaSrc(m).then((s) => { const t = g.querySelector(`[data-k="${i}"]`); if (s && t) t.style.backgroundImage = `url("${s}")`; }).catch(() => {}); });
+  };
+  drawMedia();
+  document.getElementById('mgrid').onclick = (e) => { const b = e.target.closest('[data-rm]'); if (!b) return; media.splice(+b.dataset.rm, 1); drawMedia(); };
+  document.getElementById('addLink').onclick = () => sheet(`<div class="top"><h2>Aggiungi un link</h2><button class="icon-btn" data-close aria-label="Chiudi">${ICON.close}</button></div>
+    <label class="field"><span class="lbl">Link (YouTube, Instagram, Drive…)</span><input class="input" id="lnk" type="url" inputmode="url" placeholder="https://…"></label>
+    <button class="btn primary" id="lnkOk" style="flex:none">Aggiungi</button>`, (el, close) => {
+    el.querySelector('#lnkOk').onclick = () => { const v = str(el.querySelector('#lnk').value); if (!/^https?:\/\//.test(v)) return toast('Incolla un link che inizi con https://'); media.push(parseMedia(v)[0]); close(); drawMedia(); };
+  });
+  document.getElementById('file').onchange = async (e) => {
+    const file = e.target.files[0]; e.target.value = ''; if (!file) return;
+    if (file.size > 25 * 1024 * 1024) return toast('File troppo grande (max 25 MB): usa un link');
+    toast('Carico ' + (file.type.startsWith('video') ? 'il video' : 'la foto') + ' sul tuo Drive…');
     try {
-      const id = await saveScheda({ focus: document.getElementById('focus').value, nome: document.getElementById('nome').value, serie: f.serie, reps: f.reps, rec: f.rec, tempo: f.tempo, desc: document.getElementById('desc').value, img: document.getElementById('img').value });
-      toast('Scheda salvata'); go('#/esercizio/' + encodeURIComponent(id));
+      const data = await new Promise((res, rej) => { const fr = new FileReader(); fr.onload = () => res(String(fr.result).split(',')[1]); fr.onerror = () => rej(new Error('Lettura del file non riuscita')); fr.readAsDataURL(file); });
+      const out = (await batch([{ op: 'upload', name: (str(document.getElementById('nome').value) || 'esercizio') + ' - ' + file.name, mime: file.type, data }])).results[0];
+      const m = parseMedia('drive:' + out.id + ':' + (out.mime || file.type))[0];
+      uploaded.push(out.id); media.push(m); drawMedia(); toast('Caricato');
+    } catch (err) { showErr(err); }
+  };
+  document.getElementById('save').onclick = async (ev) => {
+    const nome = str(document.getElementById('nome').value);
+    if (!nome) return toast('Scrivi il nome dell\'esercizio');
+    ev.target.disabled = true;
+    const img = media.map((m) => m.raw).join('\n');
+    const kept = media.filter((m) => m.drive).map((m) => m.drive);
+    const toTrash = original.concat(uploaded).filter((id) => !kept.includes(id)).map((id) => ({ op: 'trash', id }));
+    const vals = { focus: document.getElementById('focus').value, nome, serie: f.serie, reps: f.reps, rec: f.rec, tempo: f.tempo, desc: document.getElementById('desc').value, img };
+    try {
+      if (editing) {
+        const row = [editing.id, T(vals.focus), T(vals.nome), T(vals.img), vals.serie ?? '', vals.reps ?? '', vals.tempo ?? '', vals.rec ?? '', T(vals.desc)];
+        const ops = [{ op: 'update', sheet: 'Esercizi', id: editing.id, row }];
+        if (vals.nome !== editing.nome) ops.push({ op: 'renameEx', id: editing.id, name: vals.nome });
+        await batch(ops.concat(toTrash));
+        if (vals.nome !== editing.nome) D.es.forEach((x) => { if (x.exId === editing.id) x.esercizio = vals.nome; });
+        Object.assign(editing, vals);
+        toast('Modifiche salvate'); go('#/esercizio/' + encodeURIComponent(editing.id));
+      } else {
+        const id = await saveScheda(vals);
+        if (toTrash.length) batch(toTrash).catch(() => {});
+        toast('Scheda salvata'); go('#/esercizio/' + encodeURIComponent(id));
+      }
     } catch (e) { ev.target.disabled = false; showErr(e); }
   };
 };
@@ -351,7 +449,7 @@ routes.esecuzione = (r) => {
     if (last) fromEs(last, 'Copiato dall\'ultima esecuzione del ');
     else { Object.assign(f, { exId: ex.id, carico: null, serie: ex.serie, reps: ex.reps, rec: ex.rec ?? 60, tempo: ex.tempo ?? 60, copia: '' }); info = 'Valori presi dalla scheda'; }
   };
-  if (editing) Object.assign(f, { exId: editing.exId, carico: editing.carico, serie: editing.serie, reps: editing.reps, rec: editing.rec, tempo: editing.tempo, umore: editing.umore || 'Bene', note: editing.note, copia: editing.copia, data: serialToISO(editing.data) || todayISO(), ora: editing.ora != null ? serialToHM(editing.ora) : nowHM() });
+  if (editing) Object.assign(f, { exId: editing.exId, carico: editing.carico, serie: editing.serie, reps: editing.reps, rec: editing.rec, tempo: editing.tempo, umore: editing.umore || 'Bene', note: editing.note, copia: editing.copia, data: serialToISO(editing.data) || todayISO(), ora: editing.ora != null ? serialToHM(editing.ora) : '' });
   else if (p.copy) { const e = D.es.find((x) => x.id === p.copy); if (e) fromEs(e, 'Copiato dall\'esecuzione del '); }
   else if (p.ex && exById(p.ex)) fromEx(exById(p.ex));
   if (p.from === 'vocale') { const pf = JSON.parse(sessionStorage.getItem('prefill') || '{}'); Object.assign(f, pf); info = 'Dati proposti dal vocale: controllali'; }
@@ -390,7 +488,7 @@ routes.esecuzione = (r) => {
       try { await deleteRecord('Esecuzioni', 'es', editing.id); toast('Esecuzione eliminata'); go(back); } catch (err) { e.target.disabled = false; showErr(err); }
     };
   };
-  const readBasics = () => { const g = (id) => document.getElementById(id); if (!g('data')) return; f.data = g('data').value || todayISO(); f.ora = g('ora').value || nowHM(); f.note = g('note').value; f.exId = g('ex').value || f.exId; };
+  const readBasics = () => { const g = (id) => document.getElementById(id); if (!g('data')) return; f.data = g('data').value || todayISO(); f.ora = g('ora').value || (editing ? '' : nowHM()); f.note = g('note').value; f.exId = g('ex').value || f.exId; };
   draw();
 };
 
@@ -525,12 +623,12 @@ routes.tiro = (r) => {
   let info = '';
   const editing = p.edit ? D.ti.find((x) => x.id === p.edit) : null;
   const fromTiro = (t) => { Object.assign(f, { area: t.area, falesia: t.falesia, via: t.via, grado: t.grado, salita: t.salita || 'Prima con rinvii', tent: 1, copia: t.id }); info = 'Copiato da ' + (t.via || 'tiro senza nome') + ' del ' + fmtDate(t.data); };
-  if (editing) Object.assign(f, { area: editing.area, falesia: editing.falesia, via: editing.via, grado: editing.grado, salita: editing.salita || 'Prima con rinvii', tent: editing.tent || 1, esito: editing.esito || 'Chiuso', umore: editing.umore, pro: editing.pro, contro: editing.contro, note: editing.note, copia: editing.copia, verif: editing.verif, data: serialToISO(editing.data) || todayISO(), ora: editing.ora != null ? serialToHM(editing.ora) : nowHM() });
+  if (editing) Object.assign(f, { area: editing.area, falesia: editing.falesia, via: editing.via, grado: editing.grado, salita: editing.salita || 'Prima con rinvii', tent: editing.tent || 1, esito: editing.esito || 'Chiuso', umore: editing.umore, pro: editing.pro, contro: editing.contro, note: editing.note, copia: editing.copia, verif: editing.verif, data: serialToISO(editing.data) || todayISO(), ora: editing.ora != null ? serialToHM(editing.ora) : '' });
   else if (p.copy) { const t = D.ti.find((x) => x.id === p.copy); if (t) fromTiro(t); }
   if (!editing && p.from === 'vocale') { Object.assign(f, JSON.parse(sessionStorage.getItem('prefill') || '{}')); info = 'Dati proposti dal vocale: controllali'; }
   const usage = (fn) => { const c = {}; D.ti.forEach((t) => { const k = fn(t); c[k] = (c[k] || 0) + 1; }); return c; };
   const areaCount = usage((t) => t.area);
-  const NEW = '__new__';
+  let outsideBound = false;
   const draw = () => {
     const ar = D.ar.find((a) => same(a.nome, f.area));
     const knownArea = !!ar || !f.area;
@@ -538,18 +636,17 @@ routes.tiro = (r) => {
     const fa = fas.find((x) => same(x.nome, f.falesia));
     const vies = fa ? D.vi.filter((x) => x.falesiaId === fa.id).sort((a, b) => a.nome.localeCompare(b.nome)) : [];
     const vi = vies.find((x) => same(x.nome, f.via));
-    const newA = f._newA || (f.area && !ar), newF = f._newF || (f.falesia && !fa), newV = f._newV || (f.via && !vi);
-    const areas = D.ar.slice().sort((a, b) => (areaCount[b.nome] || 0) - (areaCount[a.nome] || 0) || a.nome.localeCompare(b.nome));
+    const combo = (k) => {
+      const lab = { area: 'Area', falesia: 'Falesia', via: 'Via' }[k];
+      const dis = (k === 'falesia' && !str(f.area)) || (k === 'via' && !str(f.falesia));
+      const ph = dis ? (k === 'via' ? 'Prima scegli la falesia' : 'Prima scegli l\'area') : (k === 'via' ? 'Scrivi o scegli (vuoto = senza nome)' : 'Scrivi o scegli…');
+      return `<div class="field combo" data-k="${k}"><span class="lbl">${lab}</span><div class="cbox"><input class="cinput" id="c_${k}" value="${esc(f[k])}" placeholder="${esc(ph)}" autocomplete="off" role="combobox" aria-expanded="false" aria-controls="l_${k}"${dis ? ' disabled' : ''}><button type="button" class="cbtn" data-tog="${k}" aria-label="Apri elenco ${lab.toLowerCase()}"${dis ? ' disabled' : ''}>▾</button></div><div class="clist" id="l_${k}" role="listbox" hidden></div></div>`;
+    };
     $view.innerHTML = `
     <div class="bar"><a class="icon-btn" href="#/arrampicata" aria-label="Chiudi">${ICON.close}</a><span class="t">${editing ? 'Modifica tiro' : 'Nuovo tiro'}</span>${editing ? '<span style="width:44px"></span>' : `<button class="link" id="copyBtn" style="padding-right:10px;font-size:13px">${ICON.copy}Copia da…</button>`}</div>
     ${info ? `<div class="note-info">${ICON.copy}<span>${esc(info)}</span></div>` : ''}
     ${f.verif ? `<div class="note-info" style="background:#fbdcde;flex-wrap:wrap"><span style="flex:1;min-width:200px"><b>Da verificare:</b> ${esc(f.verif)}</span><button type="button" class="chip" id="verOk">Segna come verificato</button></div>` : ''}
-    <label class="field"><span class="lbl">Area</span><select class="input" id="area"><option value="">Scegli l'area…</option>${areas.map((a) => `<option${same(a.nome, f.area) ? ' selected' : ''}>${esc(a.nome)}</option>`).join('')}<option value="${NEW}"${newA ? ' selected' : ''}>+ Nuova area…</option></select></label>
-    ${newA ? `<input class="input" id="areaNew" placeholder="Nome della nuova area" value="${esc(ar ? '' : f.area)}">` : ''}
-    <label class="field"><span class="lbl">Falesia</span><select class="input" id="falesia"${!f.area && !newA ? ' disabled' : ''}><option value="">${f.area || newA ? 'Scegli la falesia…' : 'Prima scegli l\'area'}</option>${fas.map((x) => `<option${same(x.nome, f.falesia) ? ' selected' : ''}>${esc(x.nome)}</option>`).join('')}<option value="${NEW}"${newF ? ' selected' : ''}>+ Nuova falesia…</option></select></label>
-    ${newF ? `<input class="input" id="falesiaNew" placeholder="Nome della nuova falesia" value="${esc(fa ? '' : f.falesia)}">` : ''}
-    <label class="field"><span class="lbl">Via</span><select class="input" id="via"${!f.falesia && !newF ? ' disabled' : ''}><option value="">${f.falesia || newF ? 'Senza nome / scegli la via…' : 'Prima scegli la falesia'}</option>${vies.map((x) => `<option value="${esc(x.nome)}"${same(x.nome, f.via) ? ' selected' : ''}>${esc(x.nome)}${x.grado ? ' · ' + esc(x.grado) : ''}</option>`).join('')}<option value="${NEW}"${newV ? ' selected' : ''}>+ Nuova via…</option></select></label>
-    ${newV ? `<input class="input" id="viaNew" placeholder="Nome della nuova via" value="${esc(vi ? '' : f.via)}">` : ''}
+    ${['area', 'falesia', 'via'].map((k) => combo(k)).join('')}
     ${vi && vi.grado ? `<span class="muted" style="margin-top:-8px">Grado ${esc(vi.grado)} dallo storico: puoi cambiarlo sotto.</span>` : ''}
     <div class="grid g2"><label class="field"><span class="lbl">Data</span><input class="input" type="date" id="data" value="${f.data}"></label><label class="field"><span class="lbl">Ora</span><input class="input" type="time" id="ora" value="${f.ora}"></label></div>
     <div class="field"><span class="lbl">Grado</span><div class="grid g7" id="grado">${GRADI.map((g) => chip(g, f.grado === g, `data-g="${g}"`)).join('')}</div></div>
@@ -561,13 +658,56 @@ routes.tiro = (r) => {
     <div class="actions">${editing ? '<button class="btn" id="del">Elimina</button><button class="btn primary" id="save">Salva modifiche</button>' : '<button class="btn" id="saveNew">Salva e altro tiro</button><button class="btn primary" id="save">Salva</button>'}</div>`;
     bindSteppers(f, { tent: 1 }, {});
     const g = (id) => document.getElementById(id);
-    g('area').onchange = (e) => { read(); if (e.target.value === NEW) { f._newA = true; f.area = ''; } else { f._newA = false; f.area = e.target.value; } f.falesia = ''; f.via = ''; f._newF = f._newV = false; draw(); const n = g('areaNew') || g('falesia'); n && n.focus(); };
-    g('falesia').onchange = (e) => { read(); if (e.target.value === NEW) { f._newF = true; f.falesia = ''; } else { f._newF = false; f.falesia = e.target.value; } f.via = ''; f._newV = false; draw(); const n = g('falesiaNew') || g('via'); n && n.focus(); };
-    g('via').onchange = (e) => {
-      read();
-      if (e.target.value === NEW) { f._newV = true; f.via = ''; } else { f._newV = false; f.via = e.target.value; const v = vies.find((x) => x.nome === f.via); if (v && v.grado) f.grado = v.grado; }
-      draw(); const n = g('viaNew'); n && n.focus();
+    // campi digitabili con elenco filtrato (area → falesia → via)
+    const optsFor = (k) => {
+      if (k === 'area') return D.ar.slice().sort((a, b) => (areaCount[b.nome] || 0) - (areaCount[a.nome] || 0) || a.nome.localeCompare(b.nome)).map((a) => ({ v: a.nome, hint: areaCount[a.nome] ? areaCount[a.nome] + ' tiri' : '' }));
+      const A = D.ar.find((a) => same(a.nome, f.area)); if (!A) return [];
+      if (k === 'falesia') return D.fa.filter((x) => x.areaId === A.id).sort((a, b) => a.nome.localeCompare(b.nome)).map((x) => ({ v: x.nome, hint: '' }));
+      const F = D.fa.find((x) => x.areaId === A.id && same(x.nome, f.falesia)); if (!F) return [];
+      return D.vi.filter((x) => x.falesiaId === F.id).sort((a, b) => a.nome.localeCompare(b.nome)).map((x) => ({ v: x.nome, hint: x.grado }));
     };
+    const closeLists = (except) => $view.querySelectorAll('.clist').forEach((l) => { if (l.id !== 'l_' + except) { l.hidden = true; const i = g('c_' + l.id.slice(2)); if (i) i.setAttribute('aria-expanded', 'false'); } });
+    const showList = (k, all) => {
+      closeLists(k);
+      const inp = g('c_' + k), list = g('l_' + k), q = all ? '' : str(inp.value).toLowerCase();
+      const items = optsFor(k).filter((o) => !q || o.v.toLowerCase().includes(q)).slice(0, 40);
+      const exact = optsFor(k).some((o) => same(o.v, inp.value));
+      const mark = (t) => { if (!q) return esc(t); const i = t.toLowerCase().indexOf(q); return i < 0 ? esc(t) : esc(t.slice(0, i)) + '<b>' + esc(t.slice(i, i + q.length)) + '</b>' + esc(t.slice(i + q.length)); };
+      list.innerHTML = items.map((o) => `<button type="button" role="option" data-pick="${esc(o.v)}"><span>${mark(o.v)}</span><span class="h">${esc(o.hint || '')}</span></button>`).join('')
+        + (!items.length ? `<span class="none">${optsFor(k).length ? 'Nessuna corrispondenza' : 'Nessun elemento salvato qui'}</span>` : '')
+        + (str(inp.value) && !exact ? `<button type="button" class="add" data-pick="${esc(str(inp.value))}">+ Aggiungi “${esc(str(inp.value))}”</button>` : '');
+      list.hidden = false; inp.setAttribute('aria-expanded', 'true');
+    };
+    const pickVal = (k, v) => {
+      read();
+      const prev = f[k]; f[k] = v;
+      if (k === 'area' && !same(prev, v)) { f.falesia = ''; f.via = ''; }
+      if (k === 'falesia' && !same(prev, v)) f.via = '';
+      if (k === 'via') { const o = optsFor('via').find((x) => same(x.v, v)); if (o && o.hint) f.grado = o.hint; }
+      draw();
+      const next = k === 'area' ? 'falesia' : k === 'falesia' ? 'via' : null;
+      if (next && g('c_' + next) && !str(f[next])) { g('c_' + next).focus(); }
+    };
+    ['area', 'falesia', 'via'].forEach((k) => {
+      const inp = g('c_' + k);
+      inp.addEventListener('focus', () => showList(k, optsFor(k).some((o) => same(o.v, inp.value))));
+      inp.addEventListener('input', () => {
+        f[k] = inp.value;
+        if (k === 'area') { const en = !!str(inp.value); ['falesia'].forEach((d) => { g('c_' + d).disabled = !en; g('l_' + d).previousElementSibling.querySelector('.cbtn').disabled = !en; }); }
+        if (k === 'falesia') { const en = !!str(inp.value); g('c_via').disabled = !en; g('l_via').previousElementSibling.querySelector('.cbtn').disabled = !en; }
+        showList(k, false);
+      });
+      inp.addEventListener('keydown', (ev) => { if (ev.key === 'Enter') { ev.preventDefault(); const first = g('l_' + k).querySelector('[data-pick]'); if (first) pickVal(k, first.dataset.pick); } if (ev.key === 'Escape') closeLists(); });
+      g('l_' + k).addEventListener('mousedown', (ev) => ev.preventDefault());
+      g('l_' + k).addEventListener('click', (ev) => { const b = ev.target.closest('[data-pick]'); if (b) pickVal(k, b.dataset.pick); });
+    });
+    $view.querySelectorAll('[data-tog]').forEach((b) => b.onclick = () => { const k = b.dataset.tog; const l = g('l_' + k); if (!l.hidden) return closeLists(); g('c_' + k).focus(); showList(k, true); });
+    if (!outsideBound) {
+      outsideBound = true;
+      const outside = (ev) => { if (!ev.target.closest('.combo')) $view.querySelectorAll('.clist').forEach((l) => { l.hidden = true; }); };
+      document.addEventListener('click', outside);
+      cleanup = () => document.removeEventListener('click', outside);
+    }
     const pick = (box, attr, key) => g(box).onclick = (e) => { const b = e.target.closest('[' + attr + ']'); if (!b) return; f[key] = b.getAttribute(attr); g(box).querySelectorAll('[' + attr + ']').forEach((x) => x.setAttribute('aria-pressed', x === b)); };
     pick('grado', 'data-g', 'grado'); pick('salita', 'data-s', 'salita'); pick('esito', 'data-e', 'esito');
     g('umore').onclick = (e) => { const b = e.target.closest('[data-u]'); if (!b) return; f.umore = f.umore === b.dataset.u ? '' : b.dataset.u; g('umore').querySelectorAll('[data-u]').forEach((x) => x.setAttribute('aria-pressed', f.umore === x.dataset.u)); };
@@ -578,7 +718,7 @@ routes.tiro = (r) => {
       try {
         await saveTiro(f, editing && editing.id); toast(editing ? 'Modifiche salvate' : 'Tiro salvato');
         if (editing) go('#/arrampicata');
-        else if (again) { f = { ...f, via: '', grado: '', tent: 1, esito: 'Chiuso', umore: '', pro: '', contro: '', note: '', copia: '', ora: nowHM(), _newV: false }; info = ''; draw(); }
+        else if (again) { f = { ...f, via: '', grado: '', tent: 1, esito: 'Chiuso', umore: '', pro: '', contro: '', note: '', copia: '', ora: nowHM() }; info = ''; draw(); }
         else go('#/arrampicata');
       } catch (e) { btn.disabled = false; showErr(e); }
     };
@@ -592,8 +732,8 @@ routes.tiro = (r) => {
   };
   const read = () => {
     const g = (id) => document.getElementById(id); if (!g('data')) return;
-    if (g('areaNew')) f.area = g('areaNew').value; if (g('falesiaNew')) f.falesia = g('falesiaNew').value; if (g('viaNew')) f.via = g('viaNew').value;
-    f.data = g('data').value || todayISO(); f.ora = g('ora').value || nowHM(); f.pro = g('pro').value; f.contro = g('contro').value; f.note = g('note').value;
+    if (g('c_area')) { f.area = g('c_area').value; f.falesia = g('c_falesia').value; f.via = g('c_via').value; }
+    f.data = g('data').value || todayISO(); f.ora = g('ora').value || (editing ? '' : nowHM()); f.pro = g('pro').value; f.contro = g('contro').value; f.note = g('note').value;
   };
   const copySheet = () => {
     const rowsHtml = (q) => { q = q.toLowerCase(); return D.ti.slice().reverse().filter((t) => !q || [t.via, t.falesia, t.area, t.grado].join(' ').toLowerCase().includes(q)).slice(0, 30).map((t) => `<button data-copy="${esc(t.id)}"><span class="grade">${esc(t.grado)}</span><span class="grow"><span class="ttl">${esc(t.via || 'Senza nome')}</span><span class="sub">${fmtDate(t.data)} · ${esc(t.falesia)} · ${esc(t.salita)}</span></span></button>`).join('') || '<div class="empty">Nessun tiro trovato.</div>'; };
@@ -602,7 +742,7 @@ routes.tiro = (r) => {
       <label class="search">${ICON.search}<input class="input" type="search" id="cq" placeholder="Cerca via o falesia" aria-label="Cerca tiro da copiare"></label>
       <div class="card list" id="clist">${rowsHtml('')}</div>`, (el, close) => {
       el.querySelector('#cq').oninput = (e) => { el.querySelector('#clist').innerHTML = rowsHtml(e.target.value); };
-      el.addEventListener('click', (ev) => { const b = ev.target.closest('[data-copy]'); if (!b) return; fromTiro(D.ti.find((x) => x.id === b.dataset.copy)); f._newA = f._newF = f._newV = false; close(); draw(); });
+      el.addEventListener('click', (ev) => { const b = ev.target.closest('[data-copy]'); if (!b) return; fromTiro(D.ti.find((x) => x.id === b.dataset.copy)); close(); draw(); });
     });
   };
   draw();
@@ -613,8 +753,8 @@ st.aa = null;
 routes['analisi-arrampicata'] = () => {
   const years = Array.from(new Set(D.ti.filter((t) => t.data).map((t) => yearOf(t.data)))).sort();
   const gc = {}; D.ti.forEach((t) => { gc[t.grado] = (gc[t.grado] || 0) + 1; });
-  const defaults = () => ({ grades: Object.keys(gc).sort((a, b) => gc[b] - gc[a]).slice(0, 2), years: years.slice(-2), period: 'trimestre', salita: 'all', tent: 0, onlyOk: false, sel: null });
-  if (!st.aa) st.aa = defaults();
+  const defaults = () => ({ grades: Object.keys(gc).sort((a, b) => gc[b] - gc[a]).slice(0, 2), years: years.slice(-2), period: 'trimestre', salita: 'all', tent: 0, onlyOk: false, metric: 'tent' });
+  st.aa = defaults(); // i filtri ripartono da zero a ogni apertura
   const s = st.aa;
   const draw = () => {
     const ys = s.years.slice().sort();
@@ -627,25 +767,38 @@ routes['analisi-arrampicata'] = () => {
     const keyOf = (t) => { const y = yearOf(t.data), m = monthOf(t.data); return s.period === 'anno' ? '' + y : s.period === 'trimestre' ? y + 'Q' + Math.ceil(m / 3) : y + '-' + m; };
     const rows = D.ti.filter((t) => t.data && s.grades.includes(t.grado) && s.years.includes(yearOf(t.data)) && (s.salita === 'all' || t.salita === s.salita)
       && (!s.tent || (s.tent === 3 ? (t.tent || 1) >= 3 : (t.tent || 1) === s.tent)) && (!s.onlyOk || t.esito === 'Chiuso'));
-    const agg = {}; rows.forEach((t) => { const k = keyOf(t); agg[k] = agg[k] || { 'Prima montato': 0, 'Prima con rinvii': 0, 'Seconda': 0 }; if (agg[k][t.salita] != null) agg[k][t.salita]++; else agg[k]['Prima con rinvii']++; });
-    const per = buckets.map((b) => ({ ...b, a: agg[b.key] || { 'Prima montato': 0, 'Prima con rinvii': 0, 'Seconda': 0 } }));
-    const tot = (p) => p.a['Prima montato'] + p.a['Prima con rinvii'] + p.a['Seconda'];
+    // una via è riconosciuta da falesia + nome; le vie senza nome contano ognuna a sé
+    const viaKey = (t) => t.via ? (t.falesia + '|' + t.via).toLowerCase() : 'id:' + t.id;
+    const SAL = ['Prima montato', 'Prima con rinvii', 'Seconda'];
+    const COL = { 'Prima montato': '#010101', 'Prima con rinvii': '#e30613', 'Seconda': '#97a1aa' };
+    const segsOf = (list) => {
+      if (s.metric === 'tent') return SAL.map((k) => ({ label: k, color: COL[k], v: list.filter((t) => (SAL.includes(t.salita) ? t.salita : 'Prima con rinvii') === k).reduce((a, t) => a + (t.tent || 1), 0) }));
+      const all = new Set(list.map(viaKey)), ok = new Set(list.filter((t) => t.esito === 'Chiuso').map(viaKey));
+      if (s.metric === 'vie') return [{ label: 'Chiuse', color: '#010101', v: ok.size }, { label: 'Provate, non chiuse', color: '#c3cad1', v: all.size - ok.size }];
+      return [{ label: 'Chiuse', color: '#010101', v: ok.size }];
+    };
+    const groups = {}; rows.forEach((t) => { const k = keyOf(t); (groups[k] = groups[k] || []).push(t); });
+    const per = buckets.map((b) => ({ ...b, segs: segsOf(groups[b.key] || []) }));
+    const tot = (p) => p.segs.reduce((a, x) => a + x.v, 0);
     const max = Math.max(4, ...per.map(tot)); const top = Math.ceil(max / 2) * 2;
     const W = 340, H = 190, L = 26, B = 18, n = per.length || 1, slot = (W - L) / n, gap = n > 24 ? 1 : n > 10 ? 3 : 10, bw = Math.max(2, slot - gap);
     const Y = (v) => (H - B) * (1 - v / top);
-    const colors = { 'Prima montato': '#010101', 'Prima con rinvii': '#e30613', 'Seconda': '#97a1aa' };
     let svg = [0, 0.5, 1].map((k) => `<line x1="${L}" x2="${W}" y1="${Y(top * k)}" y2="${Y(top * k)}" stroke="#e7e9ef"/><text x="${L - 5}" y="${Y(top * k) + 4}" font-size="10" fill="#6b7780" text-anchor="end">${Math.round(top * k)}</text>`).join('');
     per.forEach((p, i) => {
       let acc = 0; const x = L + i * slot + gap / 2;
-      ['Prima montato', 'Prima con rinvii', 'Seconda'].forEach((k) => { const v = p.a[k]; if (!v) return; svg += `<rect x="${x.toFixed(1)}" y="${Y(acc + v).toFixed(1)}" width="${bw.toFixed(1)}" height="${(Y(acc) - Y(acc + v)).toFixed(1)}" fill="${colors[k]}"/>`; acc += v; });
-      svg += `<rect x="${(L + i * slot).toFixed(1)}" y="0" width="${slot.toFixed(1)}" height="${H - B}" fill="transparent" data-b="${i}" style="cursor:pointer"><title>${p.label}: ${tot(p)} tiri</title></rect>`;
+      p.segs.forEach((g) => { if (!g.v) return; svg += `<rect x="${x.toFixed(1)}" y="${Y(acc + g.v).toFixed(1)}" width="${bw.toFixed(1)}" height="${(Y(acc) - Y(acc + g.v)).toFixed(1)}" fill="${g.color}"/>`; acc += g.v; });
+      svg += `<rect x="${(L + i * slot).toFixed(1)}" y="0" width="${slot.toFixed(1)}" height="${H - B}" fill="transparent" data-b="${i}" style="cursor:pointer"><title>${p.label}: ${tot(p)}</title></rect>`;
       if (p.first) svg += `<text x="${(L + i * slot + (s.period === 'anno' ? slot / 2 : 0)).toFixed(1)}" y="${H - 4}" font-size="10" fill="#6b7780"${s.period === 'anno' ? ' text-anchor="middle"' : ''}>${p.y}</text>`;
     });
-    const total = rows.length, ok = rows.filter((t) => t.esito === 'Chiuso').length;
+    const tentTot = rows.reduce((a, t) => a + (t.tent || 1), 0);
+    const vieAll = new Set(rows.map(viaKey)).size, vieOk = new Set(rows.filter((t) => t.esito === 'Chiuso').map(viaKey)).size;
+    const legend = per.length ? per[0].segs.map((g) => `<span><i style="background:${g.color}"></i>${esc(g.label)}</span>`).join('') : '';
+    document.getElementById('legend').innerHTML = s.metric === 'chiuse' ? '' : legend;
     const ord = s.grades.slice().sort((a, b) => GRADI.indexOf(a) - GRADI.indexOf(b));
-    document.getElementById('ctitle').textContent = 'Tiri ' + (ord.length > 4 ? ord.length + ' gradi' : ord.join(', ') || '—') + ' per ' + s.period;
-    document.getElementById('chart').innerHTML = (!s.grades.length || !s.years.length) ? '<div class="empty">Seleziona almeno un grado e un anno.</div>' : `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Numero di tiri per ${s.period}">${svg}</svg>`;
-    document.getElementById('kpi').innerHTML = `<div><span>Tiri</span><b>${total}</b></div><div><span>Chiusi</span><b>${total ? Math.round(ok / total * 100) + '%' : '—'}</b></div><div><span>Media / ${s.period === 'trimestre' ? 'trim.' : s.period}</span><b>${per.length ? (total / per.length).toFixed(1).replace('.', ',') : '—'}</b></div>`;
+    const what = { tent: 'Tentativi', vie: 'Vie provate', chiuse: 'Vie chiuse' }[s.metric];
+    document.getElementById('ctitle').textContent = what + ' ' + (ord.length > 4 ? ord.length + ' gradi' : ord.join(', ') || '—') + ' per ' + s.period;
+    document.getElementById('chart').innerHTML = (!s.grades.length || !s.years.length) ? '<div class="empty">Seleziona almeno un grado e un anno.</div>' : `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="${what} per ${s.period}">${svg}</svg>`;
+    document.getElementById('kpi').innerHTML = `<div><span>Tentativi</span><b>${tentTot}</b></div><div><span>Vie provate</span><b>${vieAll}</b></div><div><span>Vie chiuse</span><b>${vieOk}</b></div><div><span>Chiusura</span><b>${vieAll ? Math.round(vieOk / vieAll * 100) + '%' : '—'}</b></div>`;
     document.getElementById('bdet').textContent = 'Tocca una barra per i dettagli.';
     draw.per = per; draw.tot = tot;
   };
@@ -655,12 +808,14 @@ routes['analisi-arrampicata'] = () => {
     ${backBar('#/arrampicata', 'Analisi arrampicata', '<button class="link" id="reset" style="padding-right:10px;font-size:13px">Azzera</button>')}
     <div class="field"><span class="lbl">Gradi · selezione multipla</span><div class="grid g7" id="gr">${GRADI.map((g) => chip(g, s.grades.includes(g), `data-g="${g}"`)).join('')}</div></div>
     <div class="field"><span class="lbl">Anni · selezione multipla</span><div class="chips" id="yr">${years.map((y) => chip(y, s.years.includes(y), `data-y="${y}"`)).join('')}</div></div>
+    <div class="field"><span class="lbl">Cosa conto</span><div class="seg" id="met">${[['tent', 'Tentativi'], ['vie', 'Vie provate'], ['chiuse', 'Vie chiuse']].map(([k, l]) => chip(l, s.metric === k, `data-m="${k}"`)).join('')}</div>
+      <span class="muted">${{ tent: 'Somma di tutti i tentativi: una via provata 3 volte un giorno e 2 un altro conta 5.', vie: 'Ogni via conta una volta sola nel periodo, anche se provata in più giorni. Le vie senza nome contano ognuna a sé.', chiuse: 'Vie diverse chiuse almeno una volta nel periodo.' }[s.metric]}</span></div>
     <div class="tabs" role="tablist" id="per">${[['mese', 'Per mese'], ['trimestre', 'Per trimestre'], ['anno', 'Per anno']].map(([k, l]) => `<button role="tab" aria-selected="${s.period === k}" data-p="${k}">${l}</button>`).join('')}</div>
     <div class="field"><span class="lbl">Salita</span><div class="seg" id="sal">${[['all', 'Tutte'], ['Prima montato', 'Montato'], ['Prima con rinvii', 'Rinvii'], ['Seconda', 'Seconda']].map(([k, l]) => chip(l, s.salita === k, `data-s="${esc(k)}"`)).join('')}</div></div>
     <div class="grid g2"><div class="field"><span class="lbl">Tentativi</span><div class="seg" id="ten">${[[0, 'Tutti'], [1, '1'], [2, '2'], [3, '3+']].map(([k, l]) => chip(l, s.tent === k, `data-t="${k}"`)).join('')}</div></div>
       <div class="field"><span class="lbl">Esito</span><div class="seg" id="esi">${[[0, 'Tutti'], [1, 'Chiusi']].map(([k, l]) => chip(l, s.onlyOk === !!k, `data-o="${k}"`)).join('')}</div></div></div>
     <div class="card chart"><div class="head" style="align-items:baseline;margin-bottom:8px"><b id="ctitle" style="font-size:14px;color:var(--ink)"></b></div>
-      <div class="legend" style="margin-bottom:6px"><span><i style="background:#010101"></i>Prima montato</span><span><i style="background:#e30613"></i>Prima con rinvii</span><span><i style="background:#97a1aa"></i>Seconda</span></div>
+      <div class="legend" id="legend" style="margin-bottom:6px"></div>
       <div id="chart"></div><p class="muted" id="bdet" style="margin:6px 0 0"></p></div>
     <div class="kpis" id="kpi"></div>`;
     draw();
@@ -668,57 +823,127 @@ routes['analisi-arrampicata'] = () => {
     on('gr', 'data-g', (v) => tog(s.grades, v));
     on('yr', 'data-y', (v) => tog(s.years, +v));
     on('per', 'data-p', (v) => { s.period = v; });
+    on('met', 'data-m', (v) => { s.metric = v; });
     on('sal', 'data-s', (v) => { s.salita = v; });
     on('ten', 'data-t', (v) => { s.tent = +v; });
     on('esi', 'data-o', (v) => { s.onlyOk = v === '1'; });
-    document.getElementById('reset').onclick = () => { st.aa = null; routes['analisi-arrampicata'](); };
-    document.getElementById('chart').onclick = (e) => { const b = e.target.closest('[data-b]'); if (!b) return; const p = draw.per[+b.dataset.b]; document.getElementById('bdet').textContent = `${p.label}: ${draw.tot(p)} tiri · ${p.a['Prima montato']} montati, ${p.a['Prima con rinvii']} con rinvii, ${p.a['Seconda']} da seconda`; };
+    document.getElementById('reset').onclick = () => { routes['analisi-arrampicata'](); };
+    document.getElementById('chart').onclick = (e) => { const b = e.target.closest('[data-b]'); if (!b) return; const p = draw.per[+b.dataset.b]; document.getElementById('bdet').textContent = `${p.label}: ${draw.tot(p)} · ` + p.segs.filter((g) => g.v).map((g) => g.v + ' ' + g.label.toLowerCase()).join(', '); };
   };
   render2();
 };
 
 // ================= NOTE =================
-st.no = { cat: 'Tutte', q: '' };
+st.no = { cat: 'Tutte', q: '', open: {} };
+const noteRow = (n, ch) => { const x = Object.assign({}, n, ch || {}); return [x.id, serialToISO(x.data) || todayISO(), x.ora != null ? serialToHM(x.ora) : '', T(x.cat), T(x.arg), T(x.tag), T(x.testo), x.stato || '', T(x.orig)]; };
+const statoFor = (n, cat) => cat === 'Da fare' ? (n.stato || 'Da fare') : (n.stato === 'Da fare' || n.stato === 'Fatto' ? '' : n.stato);
+async function updateNota(n, ch) {
+  const ops = [];
+  if (ch.cat && !cats().some((c) => same(c, ch.cat))) ops.push({ op: 'addCategory', name: ch.cat });
+  if (ch.cat) ch.stato = statoFor(n, ch.cat);
+  ops.push({ op: 'update', sheet: 'Note', id: n.id, row: noteRow(n, ch) });
+  await batch(ops);
+  if (ch.cat && !cats().some((c) => same(c, ch.cat))) D.cats.push(ch.cat);
+  Object.assign(n, ch);
+}
+function newCategorySheet(onDone) {
+  sheet(`<div class="top"><h2>Nuova categoria</h2><button class="icon-btn" data-close aria-label="Chiudi">${ICON.close}</button></div>
+    <label class="field"><span class="lbl">Nome</span><input class="input" id="ncat" placeholder="Es. Poesie" autocomplete="off"></label>
+    <button class="btn primary" id="ncatOk" style="flex:none">Crea categoria</button>`, (el, close) => {
+    const inp = el.querySelector('#ncat'); setTimeout(() => inp.focus(), 50);
+    el.querySelector('#ncatOk').onclick = () => { const v = str(inp.value); if (!v) return; close(); onDone(cats().find((c) => same(c, v)) || v); };
+  });
+}
 routes.note = (r) => {
   const s = st.no; if (r.params.cat) s.cat = r.params.cat;
   const draw = () => {
     const q = s.q.toLowerCase();
-    const list = D.no.slice().reverse().filter((n) => (s.cat === 'Tutte' || n.cat === s.cat) && (!q || [n.arg, n.tag, n.testo].join(' ').toLowerCase().includes(q)));
+    const list = D.no.slice().reverse().filter((n) => (s.cat === 'Tutte' || same(n.cat, s.cat)) && (!q || [n.arg, n.tag, n.testo].join(' ').toLowerCase().includes(q)));
     document.getElementById('nlist').innerHTML = list.map((n) => {
       const todo = n.stato === 'Da fare' || n.stato === 'Fatto';
-      return `<details class="card note${n.stato === 'Fatto' ? ' strike' : ''}"><summary style="display:flex;gap:12px;align-items:flex-start;padding:12px 14px">${todo ? `<button type="button" class="check" role="checkbox" aria-checked="${n.stato === 'Fatto'}" aria-label="Fatto" data-done="${esc(n.id)}">${n.stato === 'Fatto' ? ICON.check : ''}</button>` : ''}<span class="grow"><span class="ttl" style="white-space:normal">${esc(n.arg || n.testo.split('\n')[0].slice(0, 60))}</span><span class="sub">${esc(n.cat)}${n.tag ? ' · ' + esc(n.tag) : ''} · ${fmtDate(n.data)}</span></span></summary><div class="notetext">${esc(n.testo)}</div></details>`;
+      const title = n.arg || n.testo.split('\n')[0].slice(0, 70) || 'Senza titolo';
+      const body = n.arg ? n.testo : n.testo.split('\n').slice(1).join('\n') || (n.testo.length > 70 ? n.testo : '');
+      return `<div class="card${n.stato === 'Fatto' ? ' strike' : ''}"><div style="display:flex;gap:12px;align-items:flex-start;padding:12px 4px 12px 14px">${todo ? `<button type="button" class="check" role="checkbox" aria-checked="${n.stato === 'Fatto'}" aria-label="Fatto" data-done="${esc(n.id)}">${n.stato === 'Fatto' ? ICON.check : ''}</button>` : ''}<span class="grow"><span class="ttl" style="white-space:normal">${esc(title)}</span><span class="sub">${esc(n.cat)}${n.tag ? ' · ' + esc(n.tag) : ''} · ${fmtDate(n.data)}</span></span><button type="button" class="icon-btn" data-menu="${esc(n.id)}" aria-label="Azioni per ${esc(title)}" style="font-size:20px;letter-spacing:1px">⋯</button></div>${body ? `<div class="notetext${s.open[n.id] ? '' : ' clamp'}" data-open="${esc(n.id)}">${esc(body)}</div>` : ''}</div>`;
     }).join('') || '<div class="card empty">Nessuna nota qui. Aggiungine una o registra un vocale.</div>';
   };
+  const drawTabs = () => {
+    document.getElementById('cats').innerHTML = ['Tutte', ...cats()].map((c) => `<button role="tab" aria-selected="${same(s.cat, c)}" data-c="${esc(c)}">${esc(c)}</button>`).join('') + '<button role="tab" data-newcat aria-label="Nuova categoria" style="font-weight:700;color:var(--ink)">+</button>';
+  };
   $view.innerHTML = `
-  <div class="head"><div><span class="over">${D.no.length} note · ${D.no.filter((n) => n.stato === 'Da fare').length} da fare</span><h1>Note<span class="dot">.</span></h1></div><a class="btn dark" href="#/nota?cat=${encodeURIComponent(s.cat === 'Tutte' ? 'Pensieri' : s.cat)}" style="flex:none;min-height:40px;padding:0 14px">+ Nuova</a></div>
-  <div class="tabs" role="tablist" id="cats">${['Tutte', ...CATEGORIE].map((c) => `<button role="tab" aria-selected="${s.cat === c}" data-c="${esc(c)}">${esc(c)}</button>`).join('')}</div>
+  <div class="head"><div><span class="over">${D.no.length} note · ${D.no.filter((n) => n.stato === 'Da fare').length} da fare</span><h1>Note<span class="dot">.</span></h1></div><a class="btn dark" id="newNote" href="#/nota?cat=${encodeURIComponent(s.cat === 'Tutte' ? 'Pensieri' : s.cat)}" style="flex:none;min-height:40px;padding:0 14px">+ Nuova</a></div>
+  <div class="tabs" role="tablist" id="cats"></div>
   <label class="search">${ICON.search}<input class="input" type="search" id="q" placeholder="Cerca nelle note" value="${esc(s.q)}" aria-label="Cerca nelle note"></label>
   <div id="nlist" style="display:flex;flex-direction:column;gap:10px"></div>`;
-  draw();
-  document.getElementById('cats').onclick = (e) => { const b = e.target.closest('[data-c]'); if (!b) return; s.cat = b.dataset.c; $view.querySelectorAll('#cats button').forEach((x) => x.setAttribute('aria-selected', x === b)); draw(); };
+  drawTabs(); draw();
+  const setCat = (c) => { s.cat = c; drawTabs(); draw(); document.getElementById('newNote').href = '#/nota?cat=' + encodeURIComponent(c === 'Tutte' ? 'Pensieri' : c); };
+  document.getElementById('cats').onclick = (e) => {
+    if (e.target.closest('[data-newcat]')) return newCategorySheet(async (c) => { if (!cats().some((x) => same(x, c))) { try { await batch([{ op: 'addCategory', name: c }]); D.cats.push(c); toast('Categoria creata'); } catch (err) { return showErr(err); } } setCat(c); });
+    const b = e.target.closest('[data-c]'); if (b) setCat(b.dataset.c);
+  };
   document.getElementById('q').oninput = (e) => { s.q = e.target.value; draw(); };
   document.getElementById('nlist').onclick = async (e) => {
-    const b = e.target.closest('[data-done]'); if (!b) return; e.preventDefault();
-    const n = D.no.find((x) => x.id === b.dataset.done); const nv = n.stato === 'Fatto' ? 'Da fare' : 'Fatto';
-    try { await batch([{ op: 'set', sheet: 'Note', id: n.id, col: 8, value: nv }]); n.stato = nv; draw(); toast(nv === 'Fatto' ? 'Segnata come fatta' : 'Di nuovo da fare'); } catch (err) { showErr(err); }
+    const op = e.target.closest('[data-open]'); if (op) { s.open[op.dataset.open] = !s.open[op.dataset.open]; op.classList.toggle('clamp'); return; }
+    const d = e.target.closest('[data-done]');
+    if (d) {
+      const n = D.no.find((x) => x.id === d.dataset.done); const nv = n.stato === 'Fatto' ? 'Da fare' : 'Fatto';
+      try { await batch([{ op: 'set', sheet: 'Note', id: n.id, col: 8, value: nv }]); n.stato = nv; draw(); toast(nv === 'Fatto' ? 'Segnata come fatta' : 'Di nuovo da fare'); } catch (err) { showErr(err); }
+      return;
+    }
+    const m = e.target.closest('[data-menu]'); if (!m) return;
+    const n = D.no.find((x) => x.id === m.dataset.menu);
+    sheet(`<div class="top"><h2 style="text-transform:none;letter-spacing:0;font-size:17px">${esc(n.arg || n.testo.slice(0, 40) || 'Nota')}</h2><button class="icon-btn" data-close aria-label="Chiudi">${ICON.close}</button></div>
+      <div class="field"><span class="lbl">Sposta in</span><div class="chips">${cats().map((c) => chip(c, same(c, n.cat), `data-mv="${esc(c)}"`)).join('')}<button type="button" class="chip" data-mvnew style="border-style:dashed;font-weight:700">+ Nuova categoria</button></div></div>
+      <div class="card list"><a href="#/nota?edit=${encodeURIComponent(n.id)}">${ICON.note}<span class="grow"><span class="ttl">Modifica</span></span></a><button type="button" data-del style="color:var(--red-d)"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h18M8 6V4h8v2M6 6l1 14h10l1-14"/></svg><span class="grow"><span class="ttl" style="color:var(--red-d)">Elimina nota</span></span></button></div>`,
+      (el, close) => el.addEventListener('click', async (ev) => {
+        const mv = ev.target.closest('[data-mv]');
+        const move = async (c) => { if (same(c, n.cat)) return close(); try { await updateNota(n, { cat: c }); close(); toast('Spostata in ' + c); drawTabs(); draw(); } catch (err) { close(); showErr(err); } };
+        if (mv) return move(mv.dataset.mv);
+        if (ev.target.closest('[data-mvnew]')) { close(); return newCategorySheet(move); }
+        if (ev.target.closest('[data-del]')) {
+          close();
+          if (!(await confirmSheet('Eliminare questa nota?'))) return;
+          try { await deleteRecord('Note', 'no', n.id); toast('Nota eliminata'); draw(); } catch (err) { showErr(err); }
+        }
+      }));
   };
 };
 
 routes.nota = (r) => {
-  const cat = CATEGORIE.includes(r.params.cat) ? r.params.cat : 'Pensieri';
-  let pf = {}; if (r.params.from === 'vocale') pf = JSON.parse(sessionStorage.getItem('prefill') || '{}');
-  $view.innerHTML = `
-  <div class="bar"><a class="icon-btn" href="#/note" aria-label="Chiudi">${ICON.close}</a><span class="t">Nuova nota</span><span style="width:44px"></span></div>
-  ${pf.testo ? '<div class="note-info">Dati proposti dal vocale: controllali</div>' : ''}
-  ${select('cat', 'Categoria', CATEGORIE, pf.cat || cat)}
-  <label class="field"><span class="lbl">Titolo (facoltativo)</span><input class="input" id="arg" value="${esc(pf.arg || '')}"></label>
-  <label class="field"><span class="lbl">Testo</span><textarea class="input" id="testo" rows="7" placeholder="Scrivi o detta con il microfono della tastiera">${esc(pf.testo || '')}</textarea></label>
-  <div class="actions"><button class="btn primary" id="save">Salva nota</button></div>`;
-  document.getElementById('save').onclick = async (e) => {
-    e.target.disabled = true;
-    try { await saveNota({ cat: document.getElementById('cat').value, arg: document.getElementById('arg').value, testo: document.getElementById('testo').value, orig: pf.testo ? 'Vocale' : 'App' }); toast('Nota salvata'); go('#/note'); }
-    catch (err) { e.target.disabled = false; showErr(err); }
+  const editing = r.params.edit ? D.no.find((x) => x.id === r.params.edit) : null;
+  let pf = {}; if (!editing && r.params.from === 'vocale') pf = JSON.parse(sessionStorage.getItem('prefill') || '{}');
+  const f = editing ? { cat: editing.cat, arg: editing.arg, testo: editing.testo } : { cat: pf.cat || (r.params.cat && r.params.cat !== 'Tutte' ? r.params.cat : 'Pensieri'), arg: pf.arg || '', testo: pf.testo || '' };
+  const draw = () => {
+    const list = cats().concat(cats().some((c) => same(c, f.cat)) ? [] : [f.cat]);
+    $view.innerHTML = `
+    <div class="bar"><a class="icon-btn" href="#/note" aria-label="Chiudi">${ICON.close}</a><span class="t">${editing ? 'Modifica nota' : 'Nuova nota'}</span><span style="width:44px"></span></div>
+    ${pf.testo || pf.arg ? '<div class="note-info">Dati proposti dal vocale: controllali</div>' : ''}
+    <div class="field"><span class="lbl">Categoria</span><div class="chips" id="catChips">${list.map((c) => chip(c, same(c, f.cat), `data-c="${esc(c)}"`)).join('')}<button type="button" class="chip" id="addCat" style="border-style:dashed;font-weight:700">+ Nuova categoria</button></div>
+      ${editing ? '<span class="muted">Scegliendo un\'altra categoria la nota si sposta in quella sezione.</span>' : ''}</div>
+    <label class="field"><span class="lbl">Titolo</span><input class="input" id="arg" value="${esc(f.arg)}"></label>
+    <label class="field"><span class="lbl">Testo (facoltativo)</span><textarea class="input" id="testo" rows="8" placeholder="Scrivi o detta con il microfono della tastiera">${esc(f.testo)}</textarea></label>
+    <span class="muted" style="margin-top:-8px">Basta il titolo oppure il testo.</span>
+    <div class="actions">${editing ? '<button class="btn" id="del" style="color:var(--red-d);border-color:var(--red-d)">Elimina</button>' : ''}<button class="btn primary" id="save">${editing ? 'Salva modifiche' : 'Salva nota'}</button></div>`;
+    const read = () => { f.arg = document.getElementById('arg').value; f.testo = document.getElementById('testo').value; };
+    document.getElementById('catChips').onclick = (e) => {
+      if (e.target.closest('#addCat')) { read(); return newCategorySheet((c) => { f.cat = c; draw(); }); }
+      const b = e.target.closest('[data-c]'); if (!b) return; f.cat = b.dataset.c; document.querySelectorAll('#catChips [data-c]').forEach((x) => x.setAttribute('aria-pressed', x === b));
+    };
+    document.getElementById('save').onclick = async (e) => {
+      read(); if (!str(f.arg) && !str(f.testo)) return toast('Scrivi almeno il titolo o il testo');
+      e.target.disabled = true;
+      try {
+        if (editing) await updateNota(editing, { cat: f.cat, arg: str(f.arg), testo: f.testo });
+        else await saveNota({ cat: f.cat, arg: str(f.arg), testo: f.testo, orig: pf.testo || pf.arg ? 'Vocale' : 'App' });
+        toast(editing ? 'Modifiche salvate' : 'Nota salvata'); st.no.cat = f.cat; go('#/note');
+      } catch (err) { e.target.disabled = false; showErr(err); }
+    };
+    if (editing) document.getElementById('del').onclick = async (e) => {
+      if (!(await confirmSheet('Eliminare questa nota?'))) return;
+      e.target.disabled = true;
+      try { await deleteRecord('Note', 'no', editing.id); toast('Nota eliminata'); go('#/note'); } catch (err) { e.target.disabled = false; showErr(err); }
+    };
   };
+  draw();
 };
 
 // ================= ANALISI LOCALE DEL VOCALE (gratis, sul telefono) =================
@@ -834,9 +1059,12 @@ function parseLocal(raw) {
       if (!lastEs || (ex && lastEs.dati.esercizio && !same(ex.nome, lastEs.dati.esercizio))) { lastEs = { tipo: 'esecuzione', dati: { data: date, esercizio: null, carico: null, serie: null, reps: null, recupero_s: null, tempo_serie_s: null, umore: null, note: '' } }; items.push(lastEs); }
       fillEs(lastEs, t); if (lastEs.dati.umore) items.forEach((x) => { if (x.tipo === 'esecuzione' && !x.dati.umore) x.dati.umore = lastEs.dati.umore; }); ctx.last = 'esecuzione'; lastNote = null; return;
     }
-    const cat = kind === 'sogno' ? 'Sogni' : kind === 'todo' ? 'Da fare' : kind === 'falesie' ? 'Falesie' : / (obiettivo|obiettivi|entro (fine|l anno|la fine)) /.test(t) ? 'Obiettivi' : 'Pensieri';
-    const strong = kind !== 'nota' || cat === 'Obiettivi';
-    if (lastNote && (!strong || lastNote.dati.categoria === cat) && cat !== 'Da fare') { lastNote.dati.testo += ' ' + cleanSentence(sent); }
+    let cat = kind === 'sogno' ? 'Sogni' : kind === 'todo' ? 'Da fare' : kind === 'falesie' ? 'Falesie' : / (obiettivo|obiettivi|entro (fine|l anno|la fine)) /.test(t) ? 'Obiettivi' : 'Pensieri';
+    // categorie create da te: se la nomini (es. "poesia" per Poesie) la nota va lì
+    const custom = cats().filter((c) => !CATEGORIE.some((b) => same(b, c))).find((c) => { const st0 = norm(c).trim().slice(0, Math.max(4, norm(c).trim().length - 1)); return st0.length >= 4 && t.includes(' ' + st0); });
+    if (custom && kind === 'nota') cat = custom;
+    const strong = kind !== 'nota' || cat === 'Obiettivi' || !!custom;
+    if (lastNote && (!strong || lastNote.dati.categoria === cat) && cat !== 'Da fare' && lastNote.dati.categoria !== 'Da fare') { lastNote.dati.testo += ' ' + cleanSentence(sent); }
     else { lastNote = { tipo: 'nota', dati: { categoria: cat, argomento: '', testo: cleanSentence(sent) } }; items.push(lastNote); }
     ctx.last = 'nota';
   });
@@ -905,24 +1133,26 @@ routes.vocale = () => {
       + '<p class="muted" style="margin:0">Se non salvi, la trascrizione resta qui finché non chiudi l\'app.</p>';
     const all = document.getElementById('saveAll'); if (all) all.onclick = async () => { all.disabled = true; for (let i = 0; i < props.length; i++) if (!props[i].saved && !props[i].problema) await saveProp(i, true); drawProps(); doneCheck(); };
   };
+  // dopo una conferma il testo del vocale si cancella, così la volta dopo si riparte puliti
+  const clearText = () => { finalText = ''; sessionStorage.removeItem('vtext'); const t = document.getElementById('vtext'); if (t) t.value = ''; };
   const doneCheck = () => { if (props.length && props.every((p) => p.saved)) { sessionStorage.removeItem('vtext'); toast('Tutto salvato'); setTimeout(() => go('#/oggi'), 900); } };
   const toForm = (p) => {
     const d = p.dati || {};
     if (p.tipo === 'tiro') return { route: '#/tiro?from=vocale', f: { area: d.area || '', falesia: d.falesia || '', via: d.via || '', grado: GRADI.includes(d.grado) ? d.grado : '', salita: SALITE.includes(d.salita) ? d.salita : 'Prima con rinvii', tent: +d.tentativi || 1, esito: ESITI.includes(d.esito) ? d.esito : 'Chiuso', umore: UMORE_A.includes(d.umore) ? d.umore : '', pro: d.pro || '', contro: d.contro || '', note: d.note || '', data: d.data || todayISO(), ora: nowHM(), copia: '' } };
     if (p.tipo === 'esecuzione') { const ex = D.ex.find((e) => same(e.nome, d.esercizio)); return { route: '#/esecuzione?from=vocale', f: { exId: ex ? ex.id : '', carico: num(d.carico), serie: num(d.serie), reps: num(d.reps), rec: num(d.recupero_s) ?? 60, tempo: num(d.tempo_serie_s) ?? 60, umore: UMORE_P.includes(d.umore) ? d.umore : 'Bene', note: d.note || '', data: d.data || todayISO(), ora: nowHM(), copia: '' } }; }
-    return { route: '#/nota?from=vocale', f: { cat: CATEGORIE.includes(d.categoria) ? d.categoria : 'Pensieri', arg: d.argomento || '', testo: d.testo || '' } };
+    return { route: '#/nota?from=vocale', f: { cat: cats().find((c) => same(c, d.categoria)) || 'Pensieri', arg: d.argomento || '', testo: d.testo || '' } };
   };
   const saveProp = async (i, quiet) => {
     const p = props[i], { f } = toForm(p);
     try {
       if (p.tipo === 'tiro') await saveTiro(f); else if (p.tipo === 'esecuzione') await saveEsecuzione(f); else await saveNota({ ...f, orig: 'Vocale' });
-      p.saved = true; if (!quiet) { toast('Salvato'); drawProps(); doneCheck(); }
+      p.saved = true; clearText(); if (!quiet) { toast('Salvato'); drawProps(); doneCheck(); }
     } catch (e) { p.problema = e.message; if (!quiet) drawProps(); }
   };
   document.getElementById('props').onclick = (e) => {
     const b = e.target.closest('[data-edit],[data-drop],[data-save]'); if (!b) return;
-    if (b.dataset.edit) { const t = toForm(props[+b.dataset.edit]); sessionStorage.setItem('prefill', JSON.stringify(t.f)); go(t.route); }
-    else if (b.dataset.drop) { props.splice(+b.dataset.drop, 1); drawProps(); }
+    if (b.dataset.edit) { const t = toForm(props[+b.dataset.edit]); sessionStorage.setItem('prefill', JSON.stringify(t.f)); clearText(); go(t.route); }
+    else if (b.dataset.drop) { props.splice(+b.dataset.drop, 1); if (!props.length) clearText(); drawProps(); }
     else { b.disabled = true; saveProp(+b.dataset.save); }
   };
   document.getElementById('analyze').onclick = async (e) => {
@@ -955,7 +1185,7 @@ Regole:
 - esito: "Chiuso" o "Non chiuso". tentativi: numero, predefinito 1.
 - grado tra: ${GRADI.join(', ')}.
 - umore arrampicata tra: ${UMORE_A.join(', ')}; umore palestra tra: ${UMORE_P.join(', ')}. Se non detto, null.
-- categoria nota tra: ${CATEGORIE.join(', ')}. "Falesie" per posti dove andare, "Da fare" per attività, "Sogni" per i sogni, "Obiettivi" per obiettivi.
+- categoria nota tra: ${cats().join(', ')}. "Falesie" per posti dove andare, "Da fare" per attività, "Sogni" per i sogni, "Obiettivi" per obiettivi.
 - data in formato AAAA-MM-GG; interpreta "ieri", "sabato scorso" rispetto a oggi; se non detta, oggi.
 - Nella nota scrivi il testo in modo pulito ma fedele.
 - confidenza: numero 0-1 su quanto sei sicuro del tipo e dei campi.

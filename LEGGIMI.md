@@ -1,5 +1,24 @@
 # Diario: come metterlo online e installarlo sul telefono
 
+## Hai già l'app installata? Aggiornamento alla versione 2 (circa 10 minuti)
+
+Le novità: note spostabili, eliminabili e con categorie tue; schede palestra modificabili con foto e video; campi area/falesia/via in cui puoi scrivere; nuovi modi di contare nell'analisi; testo del vocale che si cancella dopo il salvataggio.
+
+**A. Aggiorna lo script nel Google Sheet**
+1. Apri il Google Sheet › **Estensioni › Apps Script**.
+2. Seleziona tutto il codice (Ctrl+A), cancellalo e incolla il nuovo contenuto di `Code.gs`. Salva (dischetto).
+3. Nel menu delle funzioni in alto scegli **autorizza** (non "setup", che cambierebbe la chiave) e premi **Esegui**. Google chiede un permesso nuovo per il Drive, serve per salvare foto e video: **Avanzate › Vai a … › Consenti**.
+4. **Esegui il deployment › Gestisci deployment** › matita ✏️ › **Versione: Nuova versione** › **Esegui il deployment**. Il link e la chiave restano gli stessi.
+
+**B. Aggiorna i file su GitHub**
+1. Apri il repository su github.com › **Add file › Upload files** (o il link *uploading an existing file*).
+2. Trascina tutti i file della cartella, tranne `Code.gs`, e premi **Commit changes**. I file con lo stesso nome vengono sostituiti.
+3. Sul telefono chiudi l'app e riaprila. Se vedi ancora la versione vecchia, riaprila una seconda volta.
+
+---
+
+## Prima installazione
+
 Tutto gratuito: niente Google Cloud, niente abbonamenti, niente carte di credito.
 
 - **I dati** restano nel tuo Google Sheet personale.
@@ -64,7 +83,9 @@ Usa sempre il tuo **account Google personale**.
 
 ## Buono a sapersi
 
-- **Modificare o eliminare**: tocca un tiro nello storico Arrampicata, oppure un'esecuzione in Palestra › Storico (o nella scheda dell'esercizio). Si apre il modulo con **Salva modifiche** ed **Elimina**.
+- **Modificare o eliminare**: tocca un tiro nello storico Arrampicata, oppure un'esecuzione in Palestra › Storico (o nella scheda dell'esercizio). Si apre il modulo con **Salva modifiche** ed **Elimina**. Per le note usa il pulsante **⋯** accanto a ogni nota; per le schede palestra il pulsante **Modifica** in alto nella scheda.
+- **Foto e video delle schede**: finiscono nella cartella **Diario · media** del tuo Drive personale. Massimo 25 MB per file: per video più lunghi caricali su YouTube o Drive e incolla il link.
+- **Categorie delle note**: quelle che crei (es. Poesie) vengono salvate nel foglio **Elenchi** del Google Sheet.
 - **Tiri "Da verificare"**: nello storico hanno un'etichetta rossa. Aprili, controlla e premi **Segna come verificato** e poi **Salva modifiche**.
 - **Il vocale capisce**: le tue falesie, aree, vie ed esercizi già salvati; gradi detti come "6b+" o "sei b più"; prima montato, con rinvii o seconda; "al secondo giro", "caduta", "chiusa"; kg, "4 serie da 10", recupero; "devo…" (Da fare), "ho sognato…" (Sogni), "vorrei andare a…" (Falesie). Controlla sempre la proposta prima di salvare: puoi correggerla con **Modifica**.
 - **Analisi AI (facoltativa, a pagamento)**: nelle Impostazioni puoi aggiungere una chiave Anthropic per un'analisi più flessibile. Se la lasci vuota, tutto resta gratuito e sul telefono.
